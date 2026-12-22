@@ -1,0 +1,8 @@
+.env
+.env.*
+state/
+logs/
+*.log
+*.keypair.json
+*.tar.gz
+node_modules/

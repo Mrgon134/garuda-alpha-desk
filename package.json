@@ -1,0 +1,16 @@
+{
+  "name": "garuda-alpha-desk",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "MPPM(gamma=10) shielded multi-venue crypto mean-reversion trading engine for predicted.gg",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "bind": "node src/bind.mjs",
+    "bot": "node src/bot.mjs",
+    "backtest": "node src/backtest.mjs",
+    "sandbox": "node main.ts"
+  }
+}
