@@ -16,12 +16,21 @@ try {
   // Ignore chmod errors on platforms/filesystems that do not support POSIX modes.
 }
 
+const BIND_NONCE_RE = /^mf1:[a-z2-7]{40}$/;
+
 try {
-  // Validate that PREDICTED.json parses cleanly before publishing to /output.
+  // Validate that PREDICTED.json parses cleanly and holds a valid bind nonce and signed receipt.
   const raw = readFileSync(SRC_PATH, 'utf8');
   const parsed = JSON.parse(raw);
   if (!parsed || typeof parsed !== 'object' || !parsed.order || !parsed.receipt) {
     throw new Error('PREDICTED.json is missing required order or receipt fields');
+  }
+  const cid = String(parsed.order.client_order_id ?? parsed.receipt.client_order_id ?? '');
+  if (!BIND_NONCE_RE.test(cid)) {
+    throw new Error(`Invalid bind client_order_id format: ${cid}`);
+  }
+  if (!parsed.receipt.signature || (!parsed.handle && !parsed.receipt.agent_id)) {
+    throw new Error('PREDICTED.json is missing signature or agent identity');
   }
   copyFileSync(SRC_PATH, DEST_PATH);
   try {

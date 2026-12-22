@@ -6,6 +6,7 @@ import { computeBindNonce } from './bind.mjs';
 import { DEFAULT_UNIVERSE, STRATEGY_CONFIG } from './config.mjs';
 import { computeMppm, computeRsiAt, rollingZScore } from './indicators.mjs';
 import { fetchHyperliquidCandles5m } from './marketData.mjs';
+import { floorQtyToIncrement } from './predictedClient.mjs';
 import { evaluateEntrySignal, evaluatePortfolioAction, evaluatePositionExit, isBtcCrashActive } from './strategy.mjs';
 
 function runUnitTests() {
@@ -42,7 +43,11 @@ function runUnitTests() {
     state: { profitLocked: false },
   });
   assert.equal(lock.action, 'LOCK_PROFIT');
-  console.log('Unit tests passed (bind nonce, MPPM(gamma=10), oversold reversal, profit-lock).');
+
+  // 5. Instrument qty_increment floor rounding check (e.g. TAO-USD 5 decimals)
+  assert.equal(floorQtyToIncrement(1.23456789, '0.00001'), '1.23456');
+  assert.equal(floorQtyToIncrement(150.99, '0.01'), '150.99');
+  console.log('Unit tests passed (bind nonce, MPPM(gamma=10), oversold reversal, profit-lock, qty rounding).');
 }
 
 function replayWindow(seriesMap, startIdx, endIdx, cfg) {

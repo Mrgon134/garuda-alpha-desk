@@ -16,6 +16,20 @@ export function formatDecimal(value, decimals = 6) {
   return fixed.includes('.') ? fixed.replace(/\.?0+$/, '') : fixed;
 }
 
+/** Floor quantity strictly to an instrument's qty_increment string (e.g. "0.00001"). */
+export function floorQtyToIncrement(qty, qtyIncrement = '0.000001') {
+  const q = Number(qty);
+  const inc = Number(qtyIncrement);
+  if (!Number.isFinite(q) || q <= 0) return '0';
+  if (!Number.isFinite(inc) || inc <= 0) return formatDecimal(q, 6);
+  const decStr = String(qtyIncrement).includes('.') ? String(qtyIncrement).split('.')[1].replace(/0+$/, '') : '';
+  const decimals = Math.min(8, decStr.length);
+  const steps = Math.floor((q + 1e-12) / inc);
+  const floored = steps * inc;
+  if (!(floored > 0)) return '0';
+  return formatDecimal(floored, decimals);
+}
+
 export class PredictedClient {
   constructor({ apiKey, baseUrl } = {}) {
     this.apiKey = apiKey?.trim() || '';
@@ -107,7 +121,11 @@ export class PredictedClient {
     });
   }
 
-  placeMarketSellQty({ clientOrderId, symbol, qty, qtyDecimals = 6 }) {
+  placeMarketSellQty({ clientOrderId, symbol, qty, qtyIncrement = '0.000001' }) {
+    const qtyStr = floorQtyToIncrement(qty, qtyIncrement);
+    if (qtyStr === '0') {
+      throw new Error(`Floored sell qty is zero for ${symbol} (raw=${qty}, inc=${qtyIncrement})`);
+    }
     return this.request('/v1/orders', {
       method: 'POST',
       body: {
@@ -116,7 +134,7 @@ export class PredictedClient {
         asset_class: 'crypto',
         side: 'sell',
         type: 'market',
-        qty: formatDecimal(qty, qtyDecimals),
+        qty: qtyStr,
         time_in_force: 'gtc',
       },
     });

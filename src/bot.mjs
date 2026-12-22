@@ -104,14 +104,27 @@ async function submitTranchedBuy({ client, state, stateFile, logFile, commit8, s
   return filledOrders;
 }
 
-async function submitTranchedSell({ client, state, stateFile, logFile, commit8, symbol, totalQty, tranches, reason }) {
+async function submitTranchedSell({
+  client,
+  instruments,
+  state,
+  stateFile,
+  logFile,
+  commit8,
+  symbol,
+  totalQty,
+  tranches,
+  reason,
+}) {
   const cleanQty = Number(totalQty);
   if (!(cleanQty > 0)) return 0;
-  const count = cleanQty * 1000 < 1 ? 1 : tranches;
+  const spec = instruments?.get(symbol) ?? { minQty: 0, qtyIncrement: '0.000001' };
+  const canSplit = tranches > 1 && cleanQty / tranches >= Math.max(spec.minQty * 1.2, 0.0001);
+  const count = canSplit ? tranches : 1;
   let remaining = cleanQty;
 
   for (let t = 1; t <= count; t++) {
-    const qty = t === count ? remaining : Number((cleanQty / count).toFixed(6));
+    const qty = t === count ? remaining : remaining / (count - t + 1);
     if (!(qty > 0)) break;
     remaining = Math.max(0, remaining - qty);
     const clientOrderId = nextClientOrderId(state, stateFile, commit8);
@@ -120,13 +133,14 @@ async function submitTranchedSell({ client, state, stateFile, logFile, commit8, 
         clientOrderId,
         symbol,
         qty,
-        qtyDecimals: 6,
+        qtyIncrement: spec.qtyIncrement,
       });
       logEvent(logFile, {
         event: 'order_sell',
         symbol,
         tranche: `${t}/${count}`,
         qty,
+        qtyIncrement: spec.qtyIncrement,
         clientOrderId,
         orderId: res.order?.id ?? res.receipt?.order_id,
         status: res.order?.status ?? 'accepted',
@@ -144,7 +158,7 @@ async function submitTranchedSell({ client, state, stateFile, logFile, commit8, 
  * Guarantee hard gates (`window_fills >= 10` and `tagged_orders / orders_accepted >= 0.85`)
  * with minimal-cost BTC-USD micro-probes if the market stayed unusually flat near deadline.
  */
-async function ensureComplianceFloor({ client, handle, state, stateFile, logFile, commit8, cfg }) {
+async function ensureComplianceFloor({ client, instruments, handle, state, stateFile, logFile, commit8, cfg }) {
   if (!handle) return;
   let snap;
   try {
@@ -197,6 +211,7 @@ async function ensureComplianceFloor({ client, handle, state, stateFile, logFile
     if (qty > 0 && !state.positions['BTC-USD']) {
       await submitTranchedSell({
         client,
+        instruments,
         state,
         stateFile,
         logFile,
@@ -211,7 +226,7 @@ async function ensureComplianceFloor({ client, handle, state, stateFile, logFile
   }
 }
 
-async function runCycle({ client, handle, symbols, commit8, state, stateFile, logFile, cfg }) {
+async function runCycle({ client, instruments, handle, symbols, commit8, state, stateFile, logFile, cfg }) {
   const nowMs = Date.now();
   const raceEndMs = Date.parse(RACE_END_ISO);
   const msRemaining = raceEndMs - nowMs;
@@ -290,6 +305,7 @@ async function runCycle({ client, handle, symbols, commit8, state, stateFile, lo
     for (const [sym, live] of openMap.entries()) {
       await submitTranchedSell({
         client,
+        instruments,
         state,
         stateFile,
         logFile,
@@ -310,7 +326,7 @@ async function runCycle({ client, handle, symbols, commit8, state, stateFile, lo
     }
     saveState(stateFile, state);
     if (msRemaining <= cfg.complianceWindowMs && !state.complianceDone) {
-      await ensureComplianceFloor({ client, handle, state, stateFile, logFile, commit8, cfg });
+      await ensureComplianceFloor({ client, instruments, handle, state, stateFile, logFile, commit8, cfg });
     }
     return { done: false };
   }
@@ -332,6 +348,7 @@ async function runCycle({ client, handle, symbols, commit8, state, stateFile, lo
       });
       await submitTranchedSell({
         client,
+        instruments,
         state,
         stateFile,
         logFile,
@@ -352,7 +369,7 @@ async function runCycle({ client, handle, symbols, commit8, state, stateFile, lo
 
   // 3. Hard-gate compliance check inside final 2.25 hours
   if (msRemaining <= cfg.complianceWindowMs && !state.complianceDone && openMap.size === 0) {
-    await ensureComplianceFloor({ client, handle, state, stateFile, logFile, commit8, cfg });
+    await ensureComplianceFloor({ client, instruments, handle, state, stateFile, logFile, commit8, cfg });
   }
 
   // 4. Scan for new shielded mean-reversion entries
@@ -480,11 +497,27 @@ async function main() {
   const state = loadState(stateFile);
   const cfg = { ...STRATEGY_CONFIG };
 
+  // Fetch exact crypto instrument specs (qty_increment, min_qty) from predicted.gg once at startup
+  const instruments = new Map();
+  try {
+    const instRes = await client.getCryptoInstruments();
+    for (const item of instRes.items ?? []) {
+      instruments.set(String(item.symbol), {
+        minQty: Number(item.min_qty ?? 0),
+        qtyIncrement: String(item.qty_increment ?? '0.000001'),
+        tradable: Boolean(item.tradable),
+      });
+    }
+  } catch (err) {
+    logEvent(logFile, { event: 'instruments_load_warn', error: err.message });
+  }
+
   logEvent(logFile, {
     event: 'startup',
     handle,
     commit8,
     symbolsCount: symbols.length,
+    instrumentsLoaded: instruments.size,
     pollSec,
     stateFile,
     raceEnd: RACE_END_ISO,
@@ -498,6 +531,7 @@ async function main() {
     try {
       const { done } = await runCycle({
         client,
+        instruments,
         handle,
         symbols,
         commit8,
