@@ -37,7 +37,7 @@ function runUnitTests() {
 
   // 4. Portfolio hard profit lock check
   const lock = evaluatePortfolioAction({
-    equity: 100800,
+    equity: 100900,
     openCount: 1,
     msRemaining: 10 * 3600 * 1000,
     state: { profitLocked: false },

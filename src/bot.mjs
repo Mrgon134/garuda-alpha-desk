@@ -457,17 +457,23 @@ async function runCycle({ client, instruments, handle, symbols, commit8, state, 
     !btcCrashing &&
     openMap.size < cfg.maxPositions;
 
-  // Gently relax entry threshold only if zero alpha entries happened and <6h remain
-  const relaxed = state.totalAlphaEntries === 0 && msRemaining < 6 * 60 * 60 * 1000;
+  // Gently relax 12h entry threshold if still below par with <5h remaining
+  const relaxed = (equity <= cfg.startingEquity + 40) && msRemaining < 5 * 60 * 60 * 1000;
   const candidates = [];
   let minZObserved = 99;
   let minZSym = '';
+  let minZ4Observed = 99;
+  let minZ4Sym = '';
 
   for (const [sym, asset] of market.entries()) {
     const sig = evaluateEntrySignal(asset, cfg, { relaxed });
     if (sig.z != null && sig.z < minZObserved) {
       minZObserved = sig.z;
       minZSym = sym;
+    }
+    if (sig.z4h != null && sig.z4h < minZ4Observed) {
+      minZ4Observed = sig.z4h;
+      minZ4Sym = sym;
     }
     if (!canOpenNew || openMap.has(sym)) continue;
     if ((state.symbolCooldowns[sym] || 0) > nowMs) continue;
@@ -525,6 +531,7 @@ async function runCycle({ client, instruments, handle, symbols, commit8, state, 
         entryPx: cand.asset.price,
         peakPx: cand.asset.price,
         openedAtMs: nowMs,
+        zLookback: cand.sig.zLookback,
         reason: cand.sig.reason,
       };
       state.totalAlphaEntries = (state.totalAlphaEntries || 0) + 1;
@@ -544,7 +551,8 @@ async function runCycle({ client, instruments, handle, symbols, commit8, state, 
     openPositions: [...openMap.keys()],
     btcCrashing,
     profitLocked: state.profitLocked,
-    minZ: `${minZSym}:${minZObserved.toFixed(2)}`,
+    minZ12: `${minZSym}:${minZObserved.toFixed(2)}`,
+    minZ4: `${minZ4Sym}:${minZ4Observed.toFixed(2)}`,
     hoursLeft: Number((msRemaining / 3600000).toFixed(2)),
     orderSeq: state.orderSeq,
   });
