@@ -16,6 +16,15 @@ export function formatDecimal(value, decimals = 6) {
   return fixed.includes('.') ? fixed.replace(/\.?0+$/, '') : fixed;
 }
 
+/** Parse predicted.gg HTTP 422 volume_cap error message and return max_qty if present. */
+export function parseVolumeCapMaxQty(errMessage) {
+  if (!errMessage || !String(errMessage).includes('volume_cap')) return null;
+  const match = String(errMessage).match(/"max_qty"\s*:\s*"([0-9]+(?:\.[0-9]+)?)"/);
+  if (!match) return null;
+  const val = Number(match[1]);
+  return Number.isFinite(val) && val > 0 ? val : null;
+}
+
 /** Floor quantity strictly to an instrument's qty_increment string (e.g. "0.00001"). */
 export function floorQtyToIncrement(qty, qtyIncrement = '0.000001') {
   const q = Number(qty);

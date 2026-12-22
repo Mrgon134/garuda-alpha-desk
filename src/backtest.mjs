@@ -6,7 +6,7 @@ import { computeBindNonce } from './bind.mjs';
 import { DEFAULT_UNIVERSE, STRATEGY_CONFIG } from './config.mjs';
 import { computeMppm, computeRsiAt, rollingZScore } from './indicators.mjs';
 import { fetchHyperliquidCandles5m } from './marketData.mjs';
-import { floorQtyToIncrement } from './predictedClient.mjs';
+import { floorQtyToIncrement, parseVolumeCapMaxQty } from './predictedClient.mjs';
 import { evaluateEntrySignal, evaluatePortfolioAction, evaluatePositionExit, isBtcCrashActive } from './strategy.mjs';
 
 function runUnitTests() {
@@ -44,10 +44,13 @@ function runUnitTests() {
   });
   assert.equal(lock.action, 'LOCK_PROFIT');
 
-  // 5. Instrument qty_increment floor rounding check (e.g. TAO-USD 5 decimals)
+  // 5. Instrument qty_increment floor rounding & volume_cap parser checks
   assert.equal(floorQtyToIncrement(1.23456789, '0.00001'), '1.23456');
   assert.equal(floorQtyToIncrement(150.99, '0.01'), '150.99');
-  console.log('Unit tests passed (bind nonce, MPPM(gamma=10), oversold reversal, profit-lock, qty rounding).');
+  const capErr = 'HTTP 422 POST /v1/orders: {"code":"order_refused","details":{"max_qty":"5982.43362573","reason":"volume_cap"}}';
+  assert.equal(parseVolumeCapMaxQty(capErr), 5982.43362573);
+  assert.equal(parseVolumeCapMaxQty('HTTP 500 internal'), null);
+  console.log('Unit tests passed (bind nonce, MPPM(gamma=10), oversold reversal, profit-lock, qty rounding, volume_cap parser).');
 }
 
 function replayWindow(seriesMap, startIdx, endIdx, cfg) {

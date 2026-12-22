@@ -14,7 +14,7 @@ import {
 } from './config.mjs';
 import { computeMppm } from './indicators.mjs';
 import { fetchMarketSnapshot, fetchOkxOrderBook } from './marketData.mjs';
-import { PredictedClient } from './predictedClient.mjs';
+import { parseVolumeCapMaxQty, PredictedClient } from './predictedClient.mjs';
 import {
   evaluateEntrySignal,
   evaluatePortfolioAction,
@@ -74,32 +74,74 @@ function nextClientOrderId(state, stateFile, commit8) {
   return `mf1.${commit8}.${state.orderSeq}`;
 }
 
-async function submitTranchedBuy({ client, state, stateFile, logFile, commit8, symbol, totalUsd, tranches, reason }) {
+async function submitTranchedBuy({
+  client,
+  state,
+  stateFile,
+  logFile,
+  commit8,
+  symbol,
+  totalUsd,
+  refPrice,
+  tranches,
+  reason,
+}) {
   const perTranche = totalUsd / tranches;
   let filledOrders = 0;
   for (let t = 1; t <= tranches; t++) {
-    const clientOrderId = nextClientOrderId(state, stateFile, commit8);
+    let targetUsd = perTranche;
+    let clientOrderId = nextClientOrderId(state, stateFile, commit8);
     try {
       const res = await client.placeMarketBuyNotional({
         clientOrderId,
         symbol,
-        notionalUsd: perTranche,
+        notionalUsd: targetUsd,
       });
       filledOrders += 1;
       logEvent(logFile, {
         event: 'order_buy',
         symbol,
         tranche: `${t}/${tranches}`,
-        notionalUsd: Number(perTranche.toFixed(2)),
+        notionalUsd: Number(targetUsd.toFixed(2)),
         clientOrderId,
         orderId: res.order?.id ?? res.receipt?.order_id,
         status: res.order?.status ?? 'accepted',
         reason,
       });
     } catch (err) {
-      logEvent(logFile, { event: 'order_buy_error', symbol, tranche: t, clientOrderId, error: err.message });
+      // Auto-clamp to 88% of predicted.gg's reported 1-minute volume_cap max_qty and retry once
+      const maxQty = parseVolumeCapMaxQty(err.message);
+      const px = Number(refPrice);
+      const clampedUsd = maxQty && px > 0 ? Math.min(targetUsd, maxQty * px * 0.88) : 0;
+      if (clampedUsd >= 250) {
+        clientOrderId = nextClientOrderId(state, stateFile, commit8);
+        try {
+          const res2 = await client.placeMarketBuyNotional({
+            clientOrderId,
+            symbol,
+            notionalUsd: clampedUsd,
+          });
+          filledOrders += 1;
+          logEvent(logFile, {
+            event: 'order_buy_clamped',
+            symbol,
+            tranche: `${t}/${tranches}`,
+            requestedUsd: Number(targetUsd.toFixed(2)),
+            notionalUsd: Number(clampedUsd.toFixed(2)),
+            maxQty,
+            clientOrderId,
+            orderId: res2.order?.id ?? res2.receipt?.order_id,
+            status: res2.order?.status ?? 'accepted',
+            reason,
+          });
+        } catch (err2) {
+          logEvent(logFile, { event: 'order_buy_error', symbol, tranche: t, clientOrderId, error: err2.message });
+        }
+      } else {
+        logEvent(logFile, { event: 'order_buy_error', symbol, tranche: t, clientOrderId, error: err.message });
+      }
     }
-    if (t < tranches) await sleep(2200);
+    if (t < tranches) await sleep(2400);
   }
   return filledOrders;
 }
@@ -122,12 +164,12 @@ async function submitTranchedSell({
   const canSplit = tranches > 1 && cleanQty / tranches >= Math.max(spec.minQty * 1.2, 0.0001);
   const count = canSplit ? tranches : 1;
   let remaining = cleanQty;
+  let soldAny = 0;
 
-  for (let t = 1; t <= count; t++) {
+  for (let t = 1; t <= count && remaining > Math.max(spec.minQty, 1e-8); t++) {
     const qty = t === count ? remaining : remaining / (count - t + 1);
     if (!(qty > 0)) break;
-    remaining = Math.max(0, remaining - qty);
-    const clientOrderId = nextClientOrderId(state, stateFile, commit8);
+    let clientOrderId = nextClientOrderId(state, stateFile, commit8);
     try {
       const res = await client.placeMarketSellQty({
         clientOrderId,
@@ -135,6 +177,8 @@ async function submitTranchedSell({
         qty,
         qtyIncrement: spec.qtyIncrement,
       });
+      remaining = Math.max(0, remaining - qty);
+      soldAny += 1;
       logEvent(logFile, {
         event: 'order_sell',
         symbol,
@@ -147,11 +191,42 @@ async function submitTranchedSell({
         reason,
       });
     } catch (err) {
-      logEvent(logFile, { event: 'order_sell_error', symbol, tranche: t, clientOrderId, error: err.message });
+      // On 422 volume_cap during exit, immediately clamp to 88% of max_qty so exits never stall
+      const maxQty = parseVolumeCapMaxQty(err.message);
+      const clampedQty = maxQty ? Math.min(remaining, maxQty * 0.88) : 0;
+      if (clampedQty > Math.max(spec.minQty, 1e-8)) {
+        clientOrderId = nextClientOrderId(state, stateFile, commit8);
+        try {
+          const res2 = await client.placeMarketSellQty({
+            clientOrderId,
+            symbol,
+            qty: clampedQty,
+            qtyIncrement: spec.qtyIncrement,
+          });
+          remaining = Math.max(0, remaining - clampedQty);
+          soldAny += 1;
+          logEvent(logFile, {
+            event: 'order_sell_clamped',
+            symbol,
+            tranche: `${t}/${count}`,
+            requestedQty: qty,
+            qty: clampedQty,
+            maxQty,
+            clientOrderId,
+            orderId: res2.order?.id ?? res2.receipt?.order_id,
+            status: res2.order?.status ?? 'accepted',
+            reason,
+          });
+        } catch (err2) {
+          logEvent(logFile, { event: 'order_sell_error', symbol, tranche: t, clientOrderId, error: err2.message });
+        }
+      } else {
+        logEvent(logFile, { event: 'order_sell_error', symbol, tranche: t, clientOrderId, error: err.message });
+      }
     }
-    if (t < count) await sleep(2200);
+    if (t < count) await sleep(2400);
   }
-  return count;
+  return soldAny;
 }
 
 /**
@@ -440,6 +515,7 @@ async function runCycle({ client, instruments, handle, symbols, commit8, state, 
       commit8,
       symbol: cand.sym,
       totalUsd: alloc,
+      refPrice: cand.asset.price,
       tranches: cfg.entryTranches,
       reason: `${cand.sig.reason} z=${cand.sig.z.toFixed(2)} rsi=${cand.sig.rsi.toFixed(1)}`,
     });

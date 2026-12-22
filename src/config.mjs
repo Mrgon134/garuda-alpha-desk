@@ -4,7 +4,8 @@ export const COMPETITION_SLUG = 'predicted-crypto-race-02';
 export const RACE_START_ISO = '2026-12-21T21:15:00Z';
 export const RACE_END_ISO = '2026-12-22T21:15:00Z';
 
-// 15 liquid crypto pairs verified tradable on predicted.gg (crypto spot) and tracked on OKX + Hyperliquid.
+// 12 deep-liquidity crypto pairs verified tradable on predicted.gg (Kraken spot) and tracked on OKX + Hyperliquid.
+// Excludes thin/high-slippage micro-alts prone to stop-loss gaps and restrictive 1-minute volume caps.
 export const DEFAULT_UNIVERSE = [
   'BTC-USD',
   'ETH-USD',
@@ -19,8 +20,6 @@ export const DEFAULT_UNIVERSE = [
   'DOGE-USD',
   'AVAX-USD',
   'SUI-USD',
-  'INJ-USD',
-  'ENA-USD',
 ];
 
 export const STRATEGY_CONFIG = {
